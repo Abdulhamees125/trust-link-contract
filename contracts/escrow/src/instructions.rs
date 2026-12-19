@@ -1716,6 +1716,25 @@ impl Escrow {
 
         let entries =
             build_basket_entries(&env, &primary_token, primary_amount, &tokens, &amounts)?;
+        for entry in entries.iter() {
+            is_token_allowed(&env, &entry.token)?;
+        }
+
+        for resolver in resolvers.iter() {
+            ensure_resolver_approved(&env, &resolver)?;
+        }
+
+        let resolver_set = ResolverSet::Multi(crate::types::MultiResolver {
+            resolvers,
+            threshold,
+        });
+        let mut payees = Vec::new(&env);
+        payees.push_back(Payee {
+            address: seller.clone(),
+            bps: BASIS_POINTS,
+        });
+        let payees = BoundedPayees { inner: payees };
+        validate_resolvers(&resolver_set, &payees, buyer.as_ref())?;
 
         create_basket_escrow_core(
             &env,
@@ -1778,6 +1797,25 @@ impl Escrow {
 
         let entries =
             build_basket_entries(&env, &primary_token, primary_amount, &tokens, &amounts)?;
+        for entry in entries.iter() {
+            is_token_allowed(&env, &entry.token)?;
+        }
+
+        ensure_resolver_approved(&env, &primary_resolver)?;
+        ensure_resolver_approved(&env, &backup_resolver)?;
+
+        let resolver_set = ResolverSet::Fallback(crate::types::FallbackResolver {
+            primary: primary_resolver,
+            backup: backup_resolver,
+            dispute_deadline,
+        });
+        let mut payees = Vec::new(&env);
+        payees.push_back(Payee {
+            address: seller.clone(),
+            bps: BASIS_POINTS,
+        });
+        let payees = BoundedPayees { inner: payees };
+        validate_resolvers(&resolver_set, &payees, buyer.as_ref())?;
 
         create_basket_escrow_core(
             &env,
