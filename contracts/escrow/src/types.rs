@@ -25,8 +25,8 @@ pub enum DataKey {
     ApprovedResolvers,
     ResolverStrict,
     AccumulatedFees(Address),
-    /// Schema version of the data currently in storage. Absent on contracts
-    /// deployed before migrations existed, which is read as version 0.
+    /// Schema version of the data currently in storage. Absent on initialized
+    /// v1 contracts, which is read as version 1.
     StorageVersion,
 
     // Persistent storage: per-escrow data and user indexes.
@@ -118,6 +118,9 @@ pub enum DataKey {
     /// unbounded `Vec<TokenEntry>` layout and is read/migrated on first load,
     /// so deploying this change does not require an explicit storage migration.
     BasketTokensV2(u64),
+    /// Number of additional evidence entries for an escrow. Older logs
+    /// without this key derive their count from `EvidenceLog`.
+    EvidenceCount(u64),
     /// Persistent on-chain log of contract upgrades. Each entry is an
     /// [`UpgradeRecord`] appended by `execute_upgrade`. Stored as a
     /// bounded `Vec` under a single persistent key; callers read it via
