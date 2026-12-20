@@ -1195,6 +1195,7 @@ impl Escrow {
         };
 
         env.deployer()
+            .update_current_contract(soroban_sdk::ContractExecutable::Wasm(new_wasm_hash.clone()));
             .update_current_contract(ContractExecutable::Wasm(new_wasm_hash.clone()));
         emit_contract_upgraded(&env, admin, new_wasm_hash);
         let _ = version; // version is embedded in the history record
@@ -2363,6 +2364,7 @@ impl Escrow {
             return Err(ContractError::NotAuthorized);
         }
         env.deployer()
+            .update_current_contract(soroban_sdk::ContractExecutable::Wasm(new_wasm_hash));
             .update_current_contract(ContractExecutable::Wasm(new_wasm_hash));
         Ok(())
     }

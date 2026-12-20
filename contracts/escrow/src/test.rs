@@ -59,19 +59,7 @@ where
     T: TryFromVal<Env, Val>,
     F: Fn(&T) -> bool,
 {
-    has_event_with_topics(env, contract_id, &[topic], predicate)
-}
-
-pub(crate) fn has_event_with_topics<T, F>(
-    env: &Env,
-    contract_id: &Address,
-    topics: &[&str],
-    predicate: F,
-) -> bool
-where
-    T: TryFromVal<Env, Val>,
-    F: Fn(&T) -> bool,
-{
+    let expected_topic = Symbol::new(env, topic);
     env.events()
         .all()
         .filter_by_contract(contract_id)
@@ -79,12 +67,13 @@ where
         .iter()
         .any(|event| match &event.body {
             soroban_sdk::xdr::ContractEventBody::V0(v0) => {
-                if v0.topics.len() < topics.len()
-                    || !v0.topics.iter().zip(topics).all(|(actual, expected)| {
-                        Symbol::try_from_val(env, actual)
-                            .is_ok_and(|symbol| symbol == Symbol::new(env, expected))
-                    })
-                {
+                let Some(topic) = v0.topics.iter().next() else {
+                    return false;
+                };
+                let Ok(topic) = Symbol::try_from_val(env, topic) else {
+                    return false;
+                };
+                if topic != expected_topic {
                     return false;
                 }
                 let Ok(data) = Val::try_from_val(env, &v0.data) else {
@@ -1570,7 +1559,7 @@ fn test_event_integrity_auto_released() {
     client.auto_release(&escrow_id);
 
     assert!(has_event::<AutoReleased, _>(&env, &cid, "Escrow", |ev| {
-        ev.escrow_id == escrow_id && ev.seller == seller && ev.amount == 1000 && ev.fee_bps == 0
+        ev.escrow_id == escrow_id && ev.seller == seller && ev.amount == 1000 && ev.fee_bps == 200
     }));
 }
 

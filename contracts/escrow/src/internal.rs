@@ -1127,6 +1127,28 @@ pub(crate) fn distribute_to_payees(
     Ok(())
 }
 
+/// Restores provisional dispute fees back onto the escrow principal.
+///
+/// The fees were deducted and paid out when a resolution moved the escrow to
+/// PendingFinalization. Call this only when leaving that state by appeal,
+/// sanction, or cancellation, before returning or re-adjudicating the escrow.
+pub(crate) fn restore_provisional_dispute_fees(
+    escrow: &mut EscrowData,
+    dispute: &mut DisputeData,
+) -> Result<i128, ContractError> {
+    escrow.amount = escrow
+        .amount
+        .checked_add(dispute.arbitration_fee)
+        .ok_or(ContractError::ArithmeticError)?;
+    escrow.amount = escrow
+        .amount
+        .checked_add(dispute.resolver_fee)
+        .ok_or(ContractError::ArithmeticError)?;
+
+    let restored = escrow.amount;
+    Ok(restored)
+}
+
 /// Returns `true` when a stored basket entry must be moved value-for-value:
 /// it is not the escrow's primary token and it carries a positive amount.
 ///
@@ -1340,6 +1362,64 @@ pub(crate) fn distribute_basket_tokens(
                 treasury_addr,
                 platform_fee,
             );
+        }
+    }
+    Ok(())
+}
+
+/// Distributes all secondary basket tokens across the escrow's payees.
+pub(crate) fn distribute_basket_tokens(
+    env: &Env,
+    escrow_id: u64,
+    payees: &BoundedPayees,
+) -> Result<(), ContractError> {
+    let escrow = load_escrow(env, escrow_id)?;
+    let basket_tokens = load_basket_tokens(env, escrow_id);
+    for i in 0..basket_tokens.len() {
+        let entry = basket_tokens
+            .get(i)
+            .ok_or(ContractError::BasketIndexOutOfBounds)?;
+        if is_transferable_basket_entry(&entry, &escrow.token) {
+            distribute_to_payees(env, &entry.token, payees, entry.amount)?;
+        }
+    }
+    Ok(())
+}
+
+/// Splits secondary basket tokens: the seller share goes proportionally to
+/// payees and the buyer remainder goes directly to the buyer.
+pub(crate) fn distribute_split_basket_tokens(
+    env: &Env,
+    escrow_id: u64,
+    payees: &BoundedPayees,
+    buyer: &Address,
+    seller_bps: u32,
+) -> Result<(), ContractError> {
+    if seller_bps > BASIS_POINTS {
+        return Err(ContractError::InvalidAmount);
+    }
+    let escrow = load_escrow(env, escrow_id)?;
+    let basket_tokens = load_basket_tokens(env, escrow_id);
+    for i in 0..basket_tokens.len() {
+        let entry = basket_tokens
+            .get(i)
+            .ok_or(ContractError::BasketIndexOutOfBounds)?;
+        if !is_transferable_basket_entry(&entry, &escrow.token) {
+            continue;
+        }
+        let seller_amount = entry
+            .amount
+            .checked_mul(i128::from(seller_bps))
+            .ok_or(ContractError::ArithmeticError)?
+            .checked_div(i128::from(BASIS_POINTS))
+            .ok_or(ContractError::ArithmeticError)?;
+        let buyer_amount = entry
+            .amount
+            .checked_sub(seller_amount)
+            .ok_or(ContractError::ArithmeticError)?;
+        distribute_to_payees(env, &entry.token, payees, seller_amount)?;
+        if buyer_amount > 0 {
+            payout(env, &entry.token, buyer, buyer_amount);
         }
     }
     Ok(())

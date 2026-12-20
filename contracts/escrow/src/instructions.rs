@@ -2211,6 +2211,92 @@ impl Escrow {
         }
     }
 
+    /// Replaces a compromised resolver and, when pending finalization, resets
+    /// the dispute to Disputed and restores provisional arbitration/resolver fees.
+    pub fn sanction_resolver(
+        env: Env,
+        caller: Address,
+        escrow_id: u64,
+        replacement: Address,
+    ) -> Result<(), ContractError> {
+        caller.require_auth();
+        require_admin_caller(&env, &caller)?;
+        let mut escrow = load_escrow(&env, escrow_id)?;
+
+        if let Some(ref buyer) = escrow.buyer {
+            if replacement == *buyer {
+                return Err(ContractError::ConflictingRoles);
+            }
+        }
+        for i in 0..escrow.payees.inner.len() {
+            let payee = escrow
+                .payees
+                .inner
+                .get(i)
+                .ok_or(ContractError::IndexOutOfBounds)?;
+            if replacement == payee.address {
+                return Err(ContractError::ConflictingRoles);
+            }
+        }
+
+        match &escrow.resolvers {
+            ResolverSet::Single(current) => {
+                if replacement == *current {
+                    return Err(ContractError::SameAddress);
+                }
+            }
+            ResolverSet::Multi(set) => {
+                for i in 0..set.resolvers.len() {
+                    let resolver = set
+                        .resolvers
+                        .get(i)
+                        .ok_or(ContractError::IndexOutOfBounds)?;
+                    if replacement == resolver {
+                        return Err(ContractError::SameAddress);
+                    }
+                }
+            }
+            ResolverSet::Fallback(set) => {
+                if replacement == set.primary || replacement == set.backup {
+                    return Err(ContractError::SameAddress);
+                }
+            }
+        }
+
+        let old_resolver = match &escrow.resolvers {
+            ResolverSet::Single(current) => current.clone(),
+            ResolverSet::Multi(set) => set
+                .resolvers
+                .get(0)
+                .ok_or(ContractError::IndexOutOfBounds)?,
+            ResolverSet::Fallback(set) => set.primary.clone(),
+        };
+        escrow.resolvers = ResolverSet::Single(replacement.clone());
+
+        if escrow.state == EscrowState::PendingFinalization {
+            let prev_state = escrow.state.clone();
+            let mut dispute = load_dispute(&env, escrow_id)?;
+            restore_provisional_dispute_fees(&mut escrow, &mut dispute)?;
+            dispute.arbitration_fee = 0;
+            dispute.resolver_fee = 0;
+            dispute.fees_charged = false;
+            escrow.state = EscrowState::Disputed;
+            dispute.status = DisputeStatus::Active;
+            dispute.clear_resolution();
+            dispute.resolved_at = 0;
+            save_escrow(&env, escrow_id, &escrow, Some(&prev_state));
+            save_dispute(&env, escrow_id, &dispute);
+            env.storage()
+                .persistent()
+                .remove(&DataKey::ResolverVotes(escrow_id));
+        } else {
+            save_escrow(&env, escrow_id, &escrow, None);
+        }
+
+        emit_resolver_rotated(&env, escrow_id, old_resolver, replacement);
+        Ok(())
+    }
+
     /// Buyer requests a refund on a `Funded` escrow, transitioning it to
     /// `RefundRequested` pending seller approval via `approve_refund`.
     /// Reverts with `NotAuthorizedBuyer` if `caller` is not the buyer, or

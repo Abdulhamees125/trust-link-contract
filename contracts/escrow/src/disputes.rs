@@ -422,6 +422,10 @@ impl Escrow {
                 .buyer
                 .clone()
                 .ok_or(ContractError::EscrowHasNoBuyer)?,
+            ResolutionType::Split(_) => escrow
+                .buyer
+                .clone()
+                .ok_or(ContractError::EscrowHasNoBuyer)?,
         };
         let buyer_split = if matches!(resolution, ResolutionType::Split(_)) {
             Some(
@@ -483,6 +487,7 @@ impl Escrow {
         let new_state = match resolution {
             ResolutionType::Release | ResolutionType::Split(_) => EscrowState::Completed,
             ResolutionType::Refund => EscrowState::Refunded,
+            ResolutionType::Split(_) => EscrowState::Completed,
         };
         escrow.state = new_state.clone();
         let transition_index = save_escrow(&env, escrow_id, &escrow, Some(&prev_state))
@@ -515,6 +520,9 @@ impl Escrow {
             }
             ResolutionType::Refund => {
                 record_escrow_refunded(&env, escrow_id)?;
+            }
+            ResolutionType::Split(_) => {
+                record_escrow_completed(&env, escrow_id)?;
             }
         }
 
@@ -579,6 +587,56 @@ impl Escrow {
                 payout_basket_tokens(&env, escrow_id, &recipient, Some(escrow.fee_bps))?;
             }
         }
+        if dispute_data.arbitration_fee > 0 {
+            payout(
+                &env,
+                &escrow.token,
+                &fee_collector,
+                dispute_data.arbitration_fee,
+            );
+        }
+        if dispute_data.resolver_fee > 0 {
+            payout(&env, &escrow.token, &resolved_by, dispute_data.resolver_fee);
+        }
+        match resolution {
+            ResolutionType::Release => {
+                distribute_to_payees(&env, &escrow.token, &escrow.payees, payout_amount)?;
+                distribute_basket_tokens(&env, escrow_id, &escrow.payees)?;
+            }
+            ResolutionType::Refund => {
+                payout(&env, &escrow.token, &recipient, payout_amount);
+                payout_basket_tokens(&env, escrow_id, &recipient)?;
+            }
+            ResolutionType::Split(seller_bps) => {
+                if seller_bps > BASIS_POINTS {
+                    return Err(ContractError::InvalidAmount);
+                }
+                let buyer = escrow
+                    .buyer
+                    .clone()
+                    .ok_or(ContractError::EscrowHasNoBuyer)?;
+                let seller_amount = payout_amount
+                    .checked_mul(i128::from(seller_bps))
+                    .ok_or(ContractError::ArithmeticError)?
+                    .checked_div(i128::from(BASIS_POINTS))
+                    .ok_or(ContractError::ArithmeticError)?;
+                let buyer_amount = payout_amount
+                    .checked_sub(seller_amount)
+                    .ok_or(ContractError::ArithmeticError)?;
+                distribute_to_payees(&env, &escrow.token, &escrow.payees, seller_amount)?;
+                if buyer_amount > 0 {
+                    payout(&env, &escrow.token, &buyer, buyer_amount);
+                }
+                distribute_split_basket_tokens(
+                    &env,
+                    escrow_id,
+                    &escrow.payees,
+                    &buyer,
+                    seller_bps,
+                )?;
+            }
+        }
+        payout(&env, &escrow.token, &fee_collector, protocol_fee);
 
         emit_dispute_resolved(
             &env,
@@ -634,7 +692,7 @@ impl Escrow {
             ));
         }
 
-        let dispute_data = load_dispute(&env, escrow_id)?;
+        let mut dispute_data = load_dispute(&env, escrow_id)?;
         let now = env.ledger().timestamp();
 
         if dispute_data.appeal_count >= crate::read_max_appeals(&env) {
@@ -698,16 +756,7 @@ impl Escrow {
         };
 
         let prev_state = escrow.state.clone();
-        // The provisional arbitration/resolver fees were never transferred, so
-        // restoring `escrow.amount` to the full principal keeps it equal to
-        // what the contract custodies. `clear_resolution` drops the
-        // provisional allocations; the next round records fresh ones.
-        escrow.amount = escrow
-            .amount
-            .checked_add(dispute_data.arbitration_fee)
-            .ok_or(ContractError::ArithmeticError)?
-            .checked_add(dispute_data.resolver_fee)
-            .ok_or(ContractError::ArithmeticError)?;
+        restore_provisional_dispute_fees(&mut escrow, &mut dispute_data)?;
         escrow.state = EscrowState::Disputed;
 
         let mut updated_dispute = dispute_data;
@@ -973,6 +1022,11 @@ impl Escrow {
             .ok_or(ContractError::EscrowHasNoBuyer)?;
 
         let prev_state = escrow.state.clone();
+        let mut dispute = load_dispute(&env, escrow_id)?;
+        restore_provisional_dispute_fees(&mut escrow, &mut dispute)?;
+        dispute.arbitration_fee = 0;
+        dispute.resolver_fee = 0;
+        dispute.fees_charged = false;
         escrow.state = EscrowState::Refunded;
         record_escrow_refunded(&env, escrow_id)?;
 
