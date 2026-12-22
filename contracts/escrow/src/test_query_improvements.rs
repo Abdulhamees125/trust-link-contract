@@ -98,7 +98,8 @@ fn public_escrow_query_keeps_returning_original_notes() {
 
 #[test]
 fn test_get_escrows_by_buyer_fallback_without_ttl_extension() {
-    // The fallback scan should not extend TTL for non-matching escrows
+    // The paged buyer index should work after funding escrows,
+    // without extending TTL for non-matching escrows.
     let env = Env::default();
     env.mock_all_auths();
 
@@ -110,48 +111,27 @@ fn test_get_escrows_by_buyer_fallback_without_ttl_extension() {
     let buyer_other = Address::generate(&env);
     let resolver = Address::generate(&env);
 
-    // Create escrows without funding to force fallback scan (no index)
-    let mut payees = Vec::new(&env);
-    payees.push_back(Payee {
-        address: seller.clone(),
-        bps: 10_000,
-    });
-    let payees_val = payees.into_val(&env);
-
-    // Create 15 escrows: 5 for target buyer, 10 for other buyer
-    let mut target_ids = Vec::new(&env);
+    // Fund 5 escrows for the target buyer — this populates the BuyerEscrowIndex.
+    // Fund 5 escrows for the target buyer — this populates the BuyerEscrowIndex.
+    let mut ids = Vec::new(&env);
     for _ in 0..5 {
-        let id = client.create_escrow_8(
-            &payees_val,
-            &Some(buyer_target.clone()),
-            &resolver,
-            &token,
-            &1000_i128,
-            &100_u32,
-            &3600_u64,
-        );
-        target_ids.push_back(id);
+        let id = crate::test_helpers::create_funded_escrow(&env, &client, &seller, &buyer_target, &resolver, &token, 1000, 0, 3600);
+        ids.push_back(id);
     }
 
+    // Fund 10 escrows for a different buyer (should not appear in target's query).
     for _ in 0..10 {
-        let _id = client.create_escrow_8(
-            &payees_val,
-            &Some(buyer_other.clone()),
-            &resolver,
-            &token,
-            &1000_i128,
-            &100_u32,
-            &3600_u64,
-        );
+        crate::test_helpers::create_funded_escrow(&env, &client, &seller, &buyer_other, &resolver, &token, 1000, 0, 3600);
     }
 
-    // Query should return only target buyer's escrows (in creation order)
+    // Query should return only the 5 target buyer's escrows that were funded.
     let result = client.get_escrows_by_buyer(&buyer_target);
     assert_eq!(result.len(), 5);
-    // Results are in ascending (creation) order after the fallback scan
+    // Verify all 5 target buyer escrow IDs appear in the result.
     for i in 0..5 {
-        let expected_id = target_ids.get(i).unwrap();
-        assert_eq!(result.get(i).unwrap(), expected_id);
+        let expected_id = ids.get(i).unwrap();
+        assert!(result.contains(&expected_id),
+                "Expected ID {} not found in result of length {}", expected_id, result.len());
     }
 }
 

@@ -51,6 +51,28 @@ pub fn default_global_config() -> GlobalConfig {
     }
 }
 
+/// Whether `initialize` (or a pre-v2 deployment with only the legacy `Admin`
+/// key) has run on this contract instance.
+///
+/// Both `DataKey::GlobalConfig` (modern deployments) and `DataKey::Admin`
+/// (pre-v2 deployments) are checked so upgraded contracts remain readable
+/// before running `migrate`, while fresh WASM uploads are detected as
+/// uninitialized (issue #1494).
+pub fn is_initialized(env: &Env) -> bool {
+    let instance = env.storage().instance();
+    instance.has(&DataKey::GlobalConfig) || instance.has(&DataKey::Admin)
+}
+
+/// Rejects reads on a deployed-but-uninitialized contract with
+/// [`ContractError::NotInitialized`] instead of returning synthetic defaults.
+pub fn require_initialized(env: &Env) -> Result<(), ContractError> {
+    if is_initialized(env) {
+        Ok(())
+    } else {
+        Err(ContractError::NotInitialized)
+    }
+}
+
 /// Reads the global configuration in one storage access.
 ///
 /// Falls back to assembling it from the pre-v2 per-setting keys for

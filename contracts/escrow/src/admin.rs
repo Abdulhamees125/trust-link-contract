@@ -473,6 +473,13 @@ impl Escrow {
         CONTRACT_VERSION
     }
 
+    /// Deployment health-check probe: returns `true` once `initialize` has run
+    /// (or a legacy `DataKey::Admin` entry exists), `false` on a freshly
+    /// uploaded WASM. Callable before initialization (issue #1494).
+    pub fn is_contract_initialized(env: Env) -> bool {
+        storage::is_initialized(&env)
+    }
+
     /// One-time contract setup: stores the admin, fee collector, arbitration
     /// fee, protocol-fee snapshot, escrow counter, pause flag, and storage
     /// version.
@@ -763,22 +770,33 @@ impl Escrow {
     }
 
     /// Returns the current arbitration fee in basis points.
-    pub fn get_arbitration_fee(env: Env) -> u32 {
-        storage::read_fee_config(&env).arbitration_fee_bps
+    /// Reverts with `NotInitialized` before `initialize`.
+    pub fn get_arbitration_fee(env: Env) -> Result<u32, ContractError> {
+        storage::require_initialized(&env)?;
+        Ok(storage::read_fee_config(&env).arbitration_fee_bps)
     }
 
-    pub fn get_total_arbitration_fees(env: Env, token: Address) -> i128 {
-        env.storage()
+    /// Returns total arbitration fees recorded for `token`.
+    /// Reverts with `NotInitialized` before `initialize`.
+    pub fn get_total_arbitration_fees(
+        env: Env,
+        token: Address,
+    ) -> Result<i128, ContractError> {
+        storage::require_initialized(&env)?;
+        Ok(env
+            .storage()
             .instance()
             .get(&DataKey::TotalArbitrationFees(token))
-            .unwrap_or(0)
+            .unwrap_or(0))
     }
 
     /// Returns the appeal fee in basis points charged to the appellant on
     /// every `appeal_dispute` (issue #913). Defaults to
     /// `DEFAULT_APPEAL_FEE_BPS` (0 = disabled) until the admin sets one.
-    pub fn get_appeal_fee(env: Env) -> u32 {
-        read_appeal_fee_bps(&env)
+    /// Reverts with `NotInitialized` before `initialize`.
+    pub fn get_appeal_fee(env: Env) -> Result<u32, ContractError> {
+        storage::require_initialized(&env)?;
+        Ok(read_appeal_fee_bps(&env))
     }
 
     /// Sets the appeal fee immediately (not timelocked). Only callable by the
@@ -992,15 +1010,20 @@ impl Escrow {
     }
 
     /// Returns the full list of allowlisted tokens.
-    pub fn get_allowed_tokens(env: Env) -> soroban_sdk::Vec<Address> {
-        env.storage()
+    /// Reverts with `NotInitialized` before `initialize`.
+    pub fn get_allowed_tokens(env: Env) -> Result<soroban_sdk::Vec<Address>, ContractError> {
+        storage::require_initialized(&env)?;
+        Ok(env
+            .storage()
             .instance()
             .get(&DataKey::TokenAllowlist)
-            .unwrap_or(soroban_sdk::Vec::new(&env))
+            .unwrap_or(soroban_sdk::Vec::new(&env)))
     }
 
-    pub fn get_platform_fee_bps(env: Env) -> u32 {
-        read_platform_fee_bps(&env)
+    /// Reverts with `NotInitialized` before `initialize`.
+    pub fn get_platform_fee_bps(env: Env) -> Result<u32, ContractError> {
+        storage::require_initialized(&env)?;
+        Ok(read_platform_fee_bps(&env))
     }
 
     /// Register a protocol fee discount for a high-volume merchant (primary payee).
@@ -1023,8 +1046,13 @@ impl Escrow {
         Ok(())
     }
 
-    pub fn get_merchant_fee_discount(env: Env, merchant: Address) -> u32 {
-        storage::merchant_fee_discount_bps(&env, &merchant)
+    /// Reverts with `NotInitialized` before `initialize`.
+    pub fn get_merchant_fee_discount(
+        env: Env,
+        merchant: Address,
+    ) -> Result<u32, ContractError> {
+        storage::require_initialized(&env)?;
+        Ok(storage::merchant_fee_discount_bps(&env, &merchant))
     }
 
     /// Adds `token` to the allowlist. Only callable by admin. A no-op
@@ -1344,6 +1372,7 @@ impl Escrow {
     /// Returns the configured treasury address. Reverts with
     /// `NotInitialized` if no treasury has been set via `set_treasury`.
     pub fn get_treasury(env: Env) -> Result<Address, ContractError> {
+        storage::require_initialized(&env)?;
         read_treasury(&env)
     }
 
@@ -1831,8 +1860,10 @@ impl Escrow {
     }
 
     /// Returns the admin-configured maximum number of appeals per dispute.
-    pub fn get_max_appeals(env: Env) -> u32 {
-        crate::read_max_appeals(&env)
+    /// Reverts with `NotInitialized` before `initialize`.
+    pub fn get_max_appeals(env: Env) -> Result<u32, ContractError> {
+        storage::require_initialized(&env)?;
+        Ok(crate::read_max_appeals(&env))
     }
 
     // 19. SetMaxBasketSize
@@ -1873,8 +1904,10 @@ impl Escrow {
     }
 
     /// Returns the admin-configured maximum number of tokens in a basket escrow.
-    pub fn get_max_basket_size(env: Env) -> u32 {
-        crate::read_max_basket_size(&env)
+    /// Reverts with `NotInitialized` before `initialize`.
+    pub fn get_max_basket_size(env: Env) -> Result<u32, ContractError> {
+        storage::require_initialized(&env)?;
+        Ok(crate::read_max_basket_size(&env))
     }
 
     /// Emergency drain: transfers all escrowed funds back to the buyer.
@@ -2098,8 +2131,10 @@ impl Escrow {
 
     /// Returns the configured maximum dispute duration in seconds. Defaults to
     /// `DEFAULT_DISPUTE_TIMEOUT` (30 days) until the admin overrides it.
-    pub fn get_dispute_timeout(env: Env) -> u64 {
-        read_dispute_timeout(&env)
+    /// Reverts with `NotInitialized` before `initialize`.
+    pub fn get_dispute_timeout(env: Env) -> Result<u64, ContractError> {
+        storage::require_initialized(&env)?;
+        Ok(read_dispute_timeout(&env))
     }
 
     #[cfg(any(test, feature = "testutils"))]
@@ -2373,18 +2408,23 @@ impl Escrow {
     }
 
     #[cfg(any(test, feature = "testutils"))]
-    pub fn get_approved_resolvers(env: Env) -> soroban_sdk::Vec<Address> {
-        env.storage()
+    pub fn get_approved_resolvers(
+        env: Env,
+    ) -> Result<soroban_sdk::Vec<Address>, ContractError> {
+        storage::require_initialized(&env)?;
+        Ok(env
+            .storage()
             .instance()
             .get(&DataKey::ApprovedResolvers)
-            .unwrap_or(soroban_sdk::Vec::new(&env))
+            .unwrap_or(soroban_sdk::Vec::new(&env)))
     }
 
     #[cfg(any(test, feature = "testutils"))]
-    pub fn is_resolver_strict(env: Env) -> bool {
-        storage::read_global_config(&env).state_flags
+    pub fn is_resolver_strict(env: Env) -> Result<bool, ContractError> {
+        storage::require_initialized(&env)?;
+        Ok(storage::read_global_config(&env).state_flags
             & crate::types::GLOBAL_CONFIG_FLAG_RESOLVER_STRICT
-            != 0
+            != 0)
     }
 
     #[cfg(any(test, feature = "testutils"))]
@@ -2535,8 +2575,10 @@ impl Escrow {
     }
 
     /// Returns the accumulated unclaimed protocol fees for `token`.
-    pub fn get_accumulated_fees(env: Env, token: Address) -> i128 {
-        storage::read_accumulated_fees(&env, &token)
+    /// Reverts with `NotInitialized` before `initialize`.
+    pub fn get_accumulated_fees(env: Env, token: Address) -> Result<i128, ContractError> {
+        storage::require_initialized(&env)?;
+        Ok(storage::read_accumulated_fees(&env, &token))
     }
 
     /// Pull-based withdrawal of accumulated protocol fees for `token`.

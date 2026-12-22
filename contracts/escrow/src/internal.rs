@@ -825,7 +825,10 @@ fn decode_escrow(
     EscrowData::try_from_val(env, &val).map_err(|_| ContractError::StorageDecodeError)
 }
 
-pub(crate) fn load_escrow(env: &Env, id: u64) -> Result<EscrowData, ContractError> {
+/// Pure read of an escrow record: decodes the stored entry without touching
+/// TTL. Used by batch queries so one absent or archived ID among many cannot
+/// force TTL writes across the batch (issue #1492).
+pub(crate) fn peek_escrow(env: &Env, id: u64) -> Result<EscrowData, ContractError> {
     let key = DataKey::Escrow(id);
     // Read as an untyped `Val` first: a typed `Map` read would silently
     // return `None` for a present-but-wrong-shaped payload and masquerade as
@@ -835,9 +838,18 @@ pub(crate) fn load_escrow(env: &Env, id: u64) -> Result<EscrowData, ContractErro
         .persistent()
         .get(&key)
         .ok_or(ContractError::EscrowNotFound)?;
+<<<<<<< HEAD
     let raw = soroban_sdk::Map::<Symbol, soroban_sdk::Val>::try_from_val(env, &raw_val)
         .map_err(|_| ContractError::StorageDecodeError)?;
     let escrow = decode_escrow(env, raw)?;
+=======
+    Ok(decode_escrow(env, raw))
+}
+
+pub(crate) fn load_escrow(env: &Env, id: u64) -> Result<EscrowData, ContractError> {
+    let escrow = peek_escrow(env, id)?;
+    let key = DataKey::Escrow(id);
+>>>>>>> fix/issues-1491-1494
     let ext = get_ttl_extension(env);
     env.storage()
         .persistent()
@@ -941,6 +953,45 @@ pub(crate) fn load_state_history_no_ttl(env: &Env, id: u64) -> Vec<(EscrowState,
         .get(&key)
         .unwrap_or_else(|| Vec::new(env));
     decode_history(env, &packed)
+}
+
+/// Pure read of a single slice of an escrow's state history, starting at
+/// transition index `start` and returning at most `limit` entries.
+///
+/// Skips the history-index marker entry that `append_state_history` prepends
+/// once pruning starts, so `start` is always a zero-based offset into the
+/// visible `(state, timestamp)` entries. Only reads the single packed history
+/// entry (bounded at `MAX_STATE_HISTORY_ENTRIES`) and decodes the requested
+/// window, keeping query cost O(page_size) with no TTL side effects.
+pub(crate) fn peek_state_history_page(
+    env: &Env,
+    id: u64,
+    start: u64,
+    limit: u64,
+) -> Vec<(EscrowState, u64)> {
+    let packed: Vec<u64> = env
+        .storage()
+        .persistent()
+        .get(&DataKey::EscrowStateHistory(id))
+        .unwrap_or_else(|| Vec::new(env));
+    let mut result = Vec::new(env);
+    if limit == 0 {
+        return result;
+    }
+    let mut seen = 0u64;
+    for entry in packed.iter() {
+        if entry & HISTORY_INDEX_MARKER == HISTORY_INDEX_MARKER {
+            continue;
+        }
+        if seen >= start {
+            if u64::from(result.len()) >= limit {
+                break;
+            }
+            result.push_back(unpack_history_entry(entry));
+        }
+        seen += 1;
+    }
+    result
 }
 
 pub(crate) fn save_dispute(env: &Env, id: u64, dispute: &DisputeData) {
