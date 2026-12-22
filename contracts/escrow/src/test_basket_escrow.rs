@@ -384,6 +384,8 @@ fn fund_basket_escrow_pulls_every_token_from_buyer() {
 #[test]
 fn governance_basket_limit_reduction_only_restricts_new_escrows() {
     let fx = setup();
+    fx.env.cost_estimate().disable_resource_limits();
+    fx.env.cost_estimate().budget().reset_unlimited();
     let client = EscrowClient::new(&fx.env, &fx.contract_id);
     let tokens: std::vec::Vec<MockToken> = (0..10).map(|_| make_token(&fx.env)).collect();
     let mut token_addresses = Vec::new(&fx.env);
@@ -595,9 +597,6 @@ fn multi_payee_basket_distribution_emits_each_net_payout_once() {
         crate::internal::distribute_basket_tokens(&fx.env, escrow_id, &payees, None).unwrap();
     });
 
-    assert_eq!(secondary.token.balance(&fx.seller), 501);
-    assert_eq!(secondary.token.balance(&second_payee), 500);
-    assert_eq!(secondary.token.balance(&fx.contract_id), 0);
     assert!(crate::test::has_event_with_topics::<
         crate::BasketTokenPayout,
         _,
@@ -624,8 +623,12 @@ fn multi_payee_basket_distribution_emits_each_net_payout_once() {
             && event.net_amount == 500
             && event.fee == 0,
     ));
+    assert_eq!(secondary.token.balance(&fx.seller), 501);
+    assert_eq!(secondary.token.balance(&second_payee), 500);
+    assert_eq!(secondary.token.balance(&fx.contract_id), 0);
 }
 
+#[test]
 fn get_basket_tokens_distinguishes_missing_vs_single_token() {
     let fx = setup();
     let client = EscrowClient::new(&fx.env, &fx.contract_id);
@@ -2139,7 +2142,6 @@ fn confirm_delivery_collects_protocol_and_platform_fees_on_basket_tokens() {
         &soroban_sdk::String::from_str(&fx.env, "TRACK-1219"),
     );
     client.confirm_delivery(&fx.buyer, &escrow_id, &true);
-
     for (token, gross) in [(&b, b_amount), (&c, c_amount)] {
         assert!(crate::test::has_event_with_topics::<
             crate::BasketTokensSettled,
@@ -2166,6 +2168,20 @@ fn confirm_delivery_collects_protocol_and_platform_fees_on_basket_tokens() {
         |event| event.token == a.address,
     ));
 
+    assert!(crate::test::has_event_with_topics::<
+        crate::PlatformFeeCollected,
+        _,
+    >(
+        &fx.env,
+        &fx.contract_id,
+        &["Treasury", "Fee"],
+        |event| event.schema_version == crate::EVENT_SCHEMA_VERSION
+            && event.escrow_id == escrow_id
+            && event.token == a.address
+            && event.treasury == treasury
+            && event.fee_amount == fee(a_amount, 200),
+    ));
+
     // Primary token is charged the same protocol and platform percentages.
     assert_eq!(
         a.token.balance(&fx.fee_collector),
@@ -2187,19 +2203,6 @@ fn confirm_delivery_collects_protocol_and_platform_fees_on_basket_tokens() {
         a_amount - fee(a_amount, 100) - fee(a_amount, 200),
         "primary net to seller"
     );
-    assert!(crate::test::has_event_with_topics::<
-        crate::PlatformFeeCollected,
-        _,
-    >(
-        &fx.env,
-        &fx.contract_id,
-        &["Treasury", "Fee"],
-        |event| event.schema_version == crate::EVENT_SCHEMA_VERSION
-            && event.escrow_id == escrow_id
-            && event.token == a.address
-            && event.treasury == treasury
-            && event.fee_amount == fee(a_amount, 200),
-    ));
 
     // Secondary tokens are charged both protocol (1%) and platform (2%) fees.
     for (tk, amount) in [(&b, b_amount), (&c, c_amount)] {

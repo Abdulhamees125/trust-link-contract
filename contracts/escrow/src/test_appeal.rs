@@ -201,7 +201,8 @@ fn appeal_fails_after_finalization_completed() {
         EscrowState::Completed,
     );
 
-    // Appeal is no longer possible once finalization has completed.
+    // Appeal is no longer possible once finalization has completed, and the
+    // terminal state is reported precisely rather than as NotPendingFinalization.
     let res = client.try_appeal_dispute(&setup.buyer, &setup.escrow_id);
     assert_eq!(res, Err(Ok(ContractError::EscrowAlreadyCompleted)));
     assert_eq!(

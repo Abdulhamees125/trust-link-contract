@@ -1400,7 +1400,7 @@
       "event": {
         "ext": "v0",
         "contract_id": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARQG5",
-        "type_": "contract",
+        "type": "contract",
         "body": {
           "v0": {
             "topics": [

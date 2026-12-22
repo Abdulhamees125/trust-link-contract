@@ -188,7 +188,10 @@ fn finalize_dispute_without_treasury_skips_platform_fee() {
     let appeal_deadline = dispute.resolved_at + crate::APPEAL_WINDOW;
     env.ledger().set_timestamp(appeal_deadline + 1);
 
-    client.finalize_dispute(&resolver, &escrow_id);
+    // No treasury was set, so the platform fee is skipped (#1258) and
+    // finalization succeeds rather than failing with NotInitialized.
+    let res = client.try_finalize_dispute(&resolver, &escrow_id);
+    assert_eq!(res, Ok(Ok(())));
 
     let balances = token::Client::new(&env, &token_address);
     let arbitration_fee = AMOUNT * 50 / 10_000;

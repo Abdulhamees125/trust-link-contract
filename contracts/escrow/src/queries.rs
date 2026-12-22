@@ -152,6 +152,7 @@ impl Escrow {
             escrow.amount,
             dispute.arbitration_fee,
             dispute.resolver_fee,
+            next_round,
             dispute.appeal_count,
         )?;
         Ok(fee)

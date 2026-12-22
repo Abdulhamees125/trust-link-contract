@@ -643,6 +643,27 @@ impl Escrow {
                 if accounted != escrow.amount {
                     return Err(ContractError::AmountCalculationOverflow);
                 }
+                distribute_basket_tokens(&env, escrow_id, &escrow.payees, escrow.fee_bps)?;
+            }
+            ResolutionType::Refund => {
+                payout(&env, &escrow.token, &recipient, allocation.buyer_amount);
+                payout_basket_tokens(&env, escrow_id, &recipient, None)?;
+            }
+            ResolutionType::Split(seller_bps) => {
+                let buyer = escrow
+                    .buyer
+                    .clone()
+                    .ok_or(ContractError::EscrowHasNoBuyer)?;
+                for instruction in allocation.payee_allocations.iter() {
+                    payout(
+                        &env,
+                        &escrow.token,
+                        &instruction.recipient,
+                        instruction.amount,
+                    );
+                }
+                payout(&env, &escrow.token, &buyer, allocation.buyer_amount);
+                distribute_split_basket_tokens(
                 payout(&env, &escrow.token, &recipient, payee_net);
                 payout(&env, &escrow.token, buyer, buyer_net);
                 crate::internal::distribute_split_basket_tokens(
@@ -779,6 +800,7 @@ impl Escrow {
             escrow.amount,
             dispute_data.arbitration_fee,
             dispute_data.resolver_fee,
+            next_appeal_count,
             dispute_data.appeal_count,
         )?;
         let fee_collector: Option<Address> = if appeal_fee > 0 {
@@ -1045,43 +1067,23 @@ impl Escrow {
         caller.require_auth();
         ensure_action_not_paused(&env, Symbol::new(&env, "cancel_pending_finalization"))?;
         let escrow = load_escrow(&env, escrow_id)?;
-        // Admin recovery path: gated per-action but deliberately NOT by the
-        // global pause, so governance can unstick a `PendingFinalization`
-        // escrow (maxed appeals, finalization bug) while user flows stay
-        // frozen during an incident.
-        ensure_admin_action_not_paused(&env, "cancel_pending_finalization")?;
-        require_admin_caller(&env, &caller)?;
-        let mut escrow = load_escrow(&env, escrow_id)?;
-
         if escrow.state != EscrowState::PendingFinalization {
             return Err(ContractError::NotPendingFinalization);
         }
-
         let buyer = escrow
             .buyer
             .clone()
             .ok_or(ContractError::EscrowHasNoBuyer)?;
-
-        let prev_state = escrow.state.clone();
-        let mut dispute = load_dispute(&env, escrow_id)?;
-        restore_provisional_dispute_fees(&mut escrow, &mut dispute)?;
-        dispute.arbitration_fee = 0;
-        dispute.resolver_fee = 0;
-        dispute.fees_charged = false;
-        escrow.state = EscrowState::Refunded;
-        record_escrow_refunded(&env, escrow_id)?;
-
-        if let Ok(mut dispute) = load_dispute(&env, escrow_id) {
-            dispute.status = DisputeStatus::Resolved;
-            dispute.resolved_by = Some(caller.clone());
-            dispute.set_resolution(ResolutionType::Refund);
-            dispute.resolved_at = env.ledger().timestamp();
-            save_dispute(&env, escrow_id, &dispute);
+        let seller = escrow
+            .payees
+            .get(0)
+            .ok_or(ContractError::IndexOutOfBounds)?
+            .address;
+        if caller != buyer && caller != seller {
+            return Err(ContractError::NotAuthorized);
         }
-
-        let transition_index = save_escrow(&env, escrow_id, &escrow, Some(&prev_state))
-            .ok_or(ContractError::InvalidStateTransition)?;
-
+        buyer.require_auth();
+        seller.require_auth();
         execute_cancel_pending_finalization(&env, escrow_id, &caller)
     }
 

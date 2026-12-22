@@ -186,6 +186,7 @@ pub fn calculate_protocol_fee(amount: i128, fee_bps: u32) -> Result<(i128, i128)
 /// `fee_collector`.
 ///
 /// Returns `(fee, net)` where `fee + net == amount`.
+#[cfg(test)]
 pub(crate) fn transfer_with_protocol_fee(
     env: &Env,
     token_addr: &Address,
@@ -473,12 +474,11 @@ pub fn calculate_dispute_settlement_allocations(
 /// the already-reduced `escrow.amount`. This function mirrors that basis so
 /// that simulation outputs match on-chain settlement exactly:
 ///
-///   fee_basis = escrow.amount + arbitration_fee + resolver_fee
-///   protocol_fee = fee_basis * escrow.fee_bps / 10_000
-///   net = escrow.amount - platform_fee - protocol_fee
-///   `fee_basis = escrow.amount + arbitration_fee + resolver_fee`
-///   `protocol_fee = fee_basis * escrow.fee_bps / 10_000`
-///   `net = escrow.amount - platform_fee - protocol_fee`
+/// ```text
+/// fee_basis = escrow.amount + arbitration_fee + resolver_fee
+/// protocol_fee = fee_basis * escrow.fee_bps / 10_000
+/// net = escrow.amount - platform_fee - protocol_fee
+/// ```
 ///
 /// The invariant `net + protocol_fee + arbitration_fee + resolver_fee + platform_fee
 /// == fee_basis` holds by construction.

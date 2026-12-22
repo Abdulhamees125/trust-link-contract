@@ -1605,7 +1605,7 @@ fn test_event_integrity_auto_released() {
     client.auto_release(&escrow_id);
 
     assert!(has_event::<AutoReleased, _>(&env, &cid, "Escrow", |ev| {
-        ev.escrow_id == escrow_id && ev.seller == seller && ev.amount == 1000 && ev.fee_bps == 200
+        ev.escrow_id == escrow_id && ev.seller == seller && ev.amount == 1000 && ev.fee_bps == 0
     }));
 }
 

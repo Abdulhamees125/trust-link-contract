@@ -365,7 +365,7 @@ pub struct EscrowCompleted {
     pub protocol_fee: i128,
     /// Primary-token platform fee. Secondary fees are reported separately.
     pub platform_fee: i128,
-    /// Manual, Auto, or CoSigned.
+    /// Manual, Auto, or `CoSigned`.
     pub release_type: Symbol,
     /// Number of payees that co-signed this release. `0` for completions that
     /// were not driven by `co_signed_release` (e.g. `confirm_delivery`).

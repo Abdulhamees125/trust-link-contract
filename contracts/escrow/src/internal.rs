@@ -666,6 +666,8 @@ pub(crate) fn validate_amount_limits(
 /// collector, so the immediate (`set_fee_collector`) and timelocked
 /// (`execute_set_fee_collector`) update paths cannot drift from them:
 /// - it may not be the all-zero address (`InvalidAddress`);
+/// - it may not be the contract's own address (`InvalidAddress`) — fees sent
+///   to the contract are stranded there and cannot be swept by an operator;
 /// - it may not equal the current admin (`InvalidAddress`) — the admin and
 ///   fee-collector roles are kept separate so a single compromised key
 ///   cannot both govern the contract and sweep its fees;
@@ -678,6 +680,10 @@ pub(crate) fn validate_fee_collector_change(
     new_collector: &Address,
 ) -> Result<Address, ContractError> {
     if *new_collector == crate::zero_address(env) {
+        return Err(ContractError::InvalidAddress);
+    }
+
+    if *new_collector == env.current_contract_address() {
         return Err(ContractError::InvalidAddress);
     }
 
@@ -704,6 +710,8 @@ pub(crate) fn validate_fee_collector_change(
 /// accidental admin input. The active treasury is kept unchanged until the new
 /// address explicitly calls `accept_treasury`.
 ///
+/// Rejects the all-zero address, the contract's own address, and the current
+/// admin, all with `InvalidAddress`; a no-op change is `SameAddress`.
 /// Returns `Ok(None)` when no treasury has been configured yet — `initialize`
 /// leaves `GlobalConfig.treasury` unset, so the *initial* treasury bootstrap
 /// must be allowed through this same validation path (issue #1424). In that
@@ -715,6 +723,10 @@ pub(crate) fn validate_treasury_change(
     new_treasury: &Address,
 ) -> Result<Option<Address>, ContractError> {
     if *new_treasury == crate::zero_address(env) {
+        return Err(ContractError::InvalidAddress);
+    }
+
+    if *new_treasury == env.current_contract_address() {
         return Err(ContractError::InvalidAddress);
     }
 
@@ -1404,7 +1416,7 @@ pub(crate) fn distribute_to_payees(
 /// Restores provisional dispute fees back onto the escrow principal.
 ///
 /// The fees were deducted and paid out when a resolution moved the escrow to
-/// PendingFinalization. Call this only when leaving that state by appeal,
+/// `PendingFinalization`. Call this only when leaving that state by appeal,
 /// sanction, or cancellation, before returning or re-adjudicating the escrow.
 pub(crate) fn restore_provisional_dispute_fees(
     escrow: &mut EscrowData,
@@ -1657,6 +1669,13 @@ pub(crate) fn distribute_basket_tokens(
                     .checked_sub(payee_amount)
                     .ok_or(ContractError::ArithmeticError)?;
             }
+            crate::events::emit_basket_token_settled(
+                env,
+                escrow_id,
+                entry.token.clone(),
+                payee.address,
+                amount,
+            );
         }
         let first_payee = payees
             .inner
@@ -1705,8 +1724,22 @@ pub(crate) fn distribute_split_basket_tokens(
         return Err(ContractError::InvalidAmount);
     }
     let escrow = load_escrow(env, escrow_id)?;
-    let basket_tokens = load_basket_tokens(env, escrow_id);
-    let config = crate::storage::read_global_config(env);
+    if payees.inner.len() == 1 {
+        let payee = payees
+            .inner
+            .get(0)
+            .ok_or(ContractError::PayeeIndexOutOfBounds)?;
+        return payout_basket_tokens_split(
+            env,
+            escrow_id,
+            &payee.address,
+            buyer,
+            seller_bps,
+            escrow.fee_bps,
+        );
+    }
+    let basket_tokens = load_basket_tokens(env, escrow_id)?;
+    let treasury = crate::storage::get_treasury_address(env);
     for i in 0..basket_tokens.len() {
         let entry = basket_tokens
             .get(i)
@@ -1766,6 +1799,29 @@ pub(crate) fn distribute_split_basket_tokens(
                 platform_fee,
             );
         }
+        for index in 0..shares.len() {
+            let share = shares
+                .get(index)
+                .ok_or(ContractError::PayeeIndexOutOfBounds)?;
+            let payee = payees
+                .inner
+                .get(index)
+                .ok_or(ContractError::PayeeIndexOutOfBounds)?;
+            crate::events::emit_basket_token_settled(
+                env,
+                escrow_id,
+                entry.token.clone(),
+                payee.address,
+                share,
+            );
+        }
+        crate::events::emit_basket_token_settled(
+            env,
+            escrow_id,
+            entry.token.clone(),
+            buyer.clone(),
+            buyer_net,
+        );
     }
     Ok(())
 }
@@ -2459,7 +2515,6 @@ pub(crate) fn execute_resolution_transition(
 
     let prev_state = escrow.state.clone();
     let mut updated_escrow = escrow;
-
     updated_escrow.amount = updated_escrow
         .amount
         .checked_sub(arbitration_fee)

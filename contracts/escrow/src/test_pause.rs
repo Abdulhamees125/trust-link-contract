@@ -871,8 +871,8 @@ mod dispute_lifecycle_pause {
         let id = pending_finalization(&ctx);
         ctx.client.pause_contract(&ctx.admin);
         assert!(ctx.client.is_paused());
-        ctx.client.cancel_pending_finalization(&ctx.admin, &id);
-        assert_eq!(ctx.client.get_escrow(&id).state, EscrowState::Refunded);
+        ctx.client.admin_cancel_finalization(&ctx.admin, &id);
+        assert_eq!(ctx.client.get_escrow(&id).state, EscrowState::Canceled);
     }
 
     #[test]
@@ -918,8 +918,8 @@ mod dispute_lifecycle_pause {
         );
 
         // Admin recovery is a different action symbol — still allowed.
-        ctx.client.cancel_pending_finalization(&ctx.admin, &id);
-        assert_eq!(ctx.client.get_escrow(&id).state, EscrowState::Refunded);
+        ctx.client.admin_cancel_finalization(&ctx.admin, &id);
+        assert_eq!(ctx.client.get_escrow(&id).state, EscrowState::Canceled);
     }
 
     #[test]

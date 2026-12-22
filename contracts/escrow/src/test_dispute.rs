@@ -895,7 +895,7 @@ fn zero_hash_evidence_submission_reverts_without_consuming_slot() {
 fn evidence_log_is_namespaced_per_appeal_round() {
     let fx = disputed_fixture();
     let hash = |b: u8| BytesN::from_array(&fx.env, &[b; 32]);
-    let desc = |b: u8| soroban_sdk::Bytes::from_slice(&fx.env, &[b]);
+    let desc = |b: u8| soroban_sdk::Bytes::from_slice(&fx.env, &[b'a' + b % 26]);
 
     // Round 0: fill the cap, then the next submission is rejected.
     for i in 0..crate::MAX_EVIDENCE_ENTRIES {

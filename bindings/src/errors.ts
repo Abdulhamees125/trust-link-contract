@@ -88,11 +88,10 @@ export const enum ErrorCode {
   InvalidWasmHash = 78,
   NoPendingTreasury = 79,
   DuplicateResolver = 80,
-  DirectUnpauseBlocked = 81,
   EvidenceLimitReached = 81,
   DirectUnpauseBlocked = 82,
   InvalidSplitBps = 83,
-  AppealWindowClosed = 84,
+  AppealWindowClosed = 85,
   StorageDecodeError = 84,
 }
 
@@ -243,7 +242,6 @@ export const ERROR_MESSAGES: Readonly<Record<ErrorCode, string>> = {
   [ErrorCode.DuplicateResolver]:
     "The same address appears more than once in the resolver configuration.",
   [ErrorCode.DirectUnpauseBlocked]:
-    "Direct unpause is blocked; use the timelocked governance path to unpause.",
     "Unpausing requires the timelocked queue_unpause_contract and execute_unpause_contract flow.",
   [ErrorCode.InvalidSplitBps]:
     "The payee share in a split resolution must be between 0 and 10,000 basis points.",

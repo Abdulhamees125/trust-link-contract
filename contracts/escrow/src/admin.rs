@@ -17,8 +17,7 @@ use crate::{
     TimelockOperation, TimelockProposal, *,
 };
 use soroban_sdk::{
-    contractimpl, xdr::ToXdr, Address, BytesN, ContractExecutable, Env, IntoVal, Symbol,
-    TryFromVal, Val, Vec,
+    contractimpl, xdr::ToXdr, Address, BytesN, Env, IntoVal, Symbol, TryFromVal, Val, Vec,
 };
 
 pub const ADMIN_TIMELOCK_DELAY_SECONDS: u64 = 24 * 60 * 60;
@@ -1260,9 +1259,6 @@ impl Escrow {
                 .persistent()
                 .get(&DataKey::UpgradeHistory)
                 .unwrap_or_else(|| soroban_sdk::Vec::new(&env));
-            let next_version = u32::try_from(history.len())
-                .unwrap_or(u32::MAX)
-                .saturating_add(1);
             let next_version = history.len().saturating_add(1);
             history.push_back(crate::types::UpgradeRecord {
                 wasm_hash: new_wasm_hash.clone(),
@@ -1395,6 +1391,10 @@ impl Escrow {
         caller: Address,
         treasury: Address,
     ) -> Result<(), ContractError> {
+        // Validate before hashing so an unusable treasury can never enter the
+        // timelock queue and only fail once the proposal is already executable.
+        validate_treasury_change(&env, &treasury)?;
+
         let _ = validate_treasury_change(&env, &treasury)?;
         ensure_admin_action_not_paused(&env, "queue_set_treasury")?;
         let mut params = Vec::new(&env);
@@ -1433,6 +1433,10 @@ impl Escrow {
         caller: Address,
         new_collector: Address,
     ) -> Result<(), ContractError> {
+        // Validate before hashing so an unusable collector can never enter the
+        // timelock queue and only fail once the proposal is already executable.
+        validate_fee_collector_change(&env, &new_collector)?;
+
         ensure_admin_action_not_paused(&env, "queue_set_fee_collector")?;
         let mut params = Vec::new(&env);
         params.push_back(new_collector.into_val(&env));
@@ -2461,7 +2465,24 @@ impl Escrow {
         }
 
         escrow.resolvers = ResolverSet::Single(replacement_resolver.clone());
-        save_escrow(&env, escrow_id, &escrow, Some(&escrow.state));
+        if escrow.state == EscrowState::PendingFinalization {
+            // A sanctioned resolver's provisional decision cannot remain
+            // finalizable. Restore its fee allocations before another vote.
+            let prev_state = escrow.state.clone();
+            let mut dispute = load_dispute(&env, escrow_id)?;
+            restore_provisional_dispute_fees(&mut escrow, &mut dispute)?;
+            dispute.arbitration_fee = 0;
+            dispute.resolver_fee = 0;
+            dispute.fees_charged = false;
+            dispute.status = DisputeStatus::Active;
+            dispute.clear_resolution();
+            dispute.resolved_at = 0;
+            escrow.state = EscrowState::Disputed;
+            save_escrow(&env, escrow_id, &escrow, Some(&prev_state));
+            save_dispute(&env, escrow_id, &dispute);
+        } else {
+            save_escrow(&env, escrow_id, &escrow, Some(&escrow.state));
+        }
         env.storage()
             .persistent()
             .remove(&DataKey::ResolverVotes(escrow_id));

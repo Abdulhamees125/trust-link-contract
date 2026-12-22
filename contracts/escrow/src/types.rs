@@ -43,9 +43,9 @@ use soroban_sdk::{contracttype, Address, Bytes, BytesN, String, Symbol, Vec};
 /// | 17–26 | Persistent | Per-Escrow | Core escrow data, state history, disputes |
 /// | 27–38 | Persistent | User Indexes | Buyer/vendor escrow collections, paged |
 /// | 39–42 | Instance | Pending Admin | Staged fee collector / treasury |
-/// | 43–47 | Instance | Admin Toggles | MaxAppeals, MaxBasketSize, appeal/recovery flags |
-/// | 48–51 | Instance | Packing & Config | GlobalConfig, timelock, upgrade log |
-/// | 52–54 | Instance/Persistent | Admin & Evidence | InvalidatedTimelockOp, MerchantFeeTier, EvidenceLogRound |
+/// | 43–47 | Instance | Admin Toggles | `MaxAppeals`, `MaxBasketSize`, appeal/recovery flags |
+/// | 48–51 | Instance | Packing & Config | `GlobalConfig`, timelock, upgrade log |
+/// | 52–54 | Instance/Persistent | Admin & Evidence | `InvalidatedTimelockOp`, `MerchantFeeTier`, `EvidenceLogRound` |
 /// | 55– | (future) | (reserve) | Append new keys here with documentation |
 ///
 /// **Example of upgrade BREAKING discriminants:**
@@ -79,8 +79,8 @@ pub enum DataKey {
     // TTL policy: Extends automatically with each contract call. Admins configure
     // the extension interval via `set_ttl_extension_ledgers`.
     // ═══════════════════════════════════════════════════════════════════════════
-    /// Administrator address. Required for all privileged operations (set_admin,
-    /// set_fee, withdraw_fees, etc.). Set at contract initialization.
+    /// Administrator address. Required for all privileged operations (`set_admin`,
+    /// `set_fee`, `withdraw_fees`, etc.). Set at contract initialization.
     /// Discriminant: 0
     /// Serialization: Address (~32 bytes XDR)
     /// TTL: Extended by contract invocations
@@ -206,7 +206,7 @@ pub enum DataKey {
     /// Dispute record for an escrow: reason, description, resolution votes, appeal count.
     /// Stored as `DisputeData`. Keyed by `escrow_id`. Absent if no dispute raised.
     /// Discriminant: 19
-    /// Serialization: DisputeData (~200–500 bytes with resolution notes and history)
+    /// Serialization: `DisputeData` (~200–500 bytes with resolution notes and history)
     /// TTL: Extended when dispute is raised, voted, or resolved
     Dispute(u64),
 
@@ -218,7 +218,7 @@ pub enum DataKey {
     /// Scheduled expiry timestamp and grace period for an escrow (if created with expiration).
     /// Stored as `ExpirySchedule`. Absent if escrow has no expiration.
     /// Discriminant: 21
-    /// Serialization: ExpirySchedule (two u64 fields, ~16 bytes XDR)
+    /// Serialization: `ExpirySchedule` (two u64 fields, ~16 bytes XDR)
     /// TTL: Extended on escrow creation / expiration events
     PendingExpiry(u64),
 
@@ -284,15 +284,15 @@ pub enum DataKey {
     /// Scheduled delivery proposal for an escrow (if co-signed release pending).
     /// Stored as `DeliveryProposal`. Absent if no proposal active.
     /// Discriminant: 32
-    /// Serialization: DeliveryProposal struct (~50–100 bytes)
+    /// Serialization: `DeliveryProposal` struct (~50–100 bytes)
     /// TTL: Extended when proposal is made or accepted; cleared on reject/timeout
     DeliveryProposal(u64),
 
     /// Timelock operation queue entry: admin operation with execution timestamp.
     /// Keyed by operation ID (u32). Persistent storage, accessed during queue/execute
-    /// phases of privileged admin ops (e.g. set_admin, upgrade).
+    /// phases of privileged admin ops (e.g. `set_admin`, upgrade).
     /// Discriminant: 33
-    /// Serialization: TimelockProposal struct (~100 bytes)
+    /// Serialization: `TimelockProposal` struct (~100 bytes)
     /// TTL: Extended until operation executes or is cancelled
     TimelockOp(u32),
 
@@ -431,7 +431,7 @@ pub enum DataKey {
     /// written after `GlobalConfig` is initialized.
     /// Instance storage. Read on every escrow creation and fee settlement.
     /// Discriminant: 49
-    /// Serialization: GlobalConfig struct (~60 bytes, fixed-size)
+    /// Serialization: `GlobalConfig` struct (~60 bytes, fixed-size)
     /// TTL: Extended when admin updates config
     GlobalConfig,
 
@@ -440,7 +440,7 @@ pub enum DataKey {
     /// predictable and metered. Stored without a length prefix, keeping XDR size fixed.
     /// Persistent storage per escrow.
     /// Discriminant: 50
-    /// Serialization: BoundedBasket struct (~100–300 bytes, bounded by BASKET_CAPACITY)
+    /// Serialization: `BoundedBasket` struct (~100–300 bytes, bounded by `BASKET_CAPACITY`)
     /// TTL: Extended on basket escrow operations
     BasketTokensV2(u64),
 
@@ -495,7 +495,7 @@ pub enum DataKey {
     /// Persistent storage per escrow per round. Bounded by
     /// `(MAX_MAX_APPEALS + 1) * MAX_EVIDENCE_ENTRIES` entries total.
     /// Discriminant: 54
-    /// Serialization: Vec<EvidenceEntry> (bounded, <= MAX_EVIDENCE_ENTRIES per round)
+    /// Serialization: Vec<EvidenceEntry> (bounded, <= `MAX_EVIDENCE_ENTRIES` per round)
     /// TTL: Extended when evidence is added, reviewed, or `extend_escrow_ttl` runs
     EvidenceLogRound(u64, u32),
 
