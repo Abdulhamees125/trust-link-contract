@@ -151,73 +151,102 @@ impl Escrow {
         escrow_id: u64,
     ) -> Result<Vec<(EscrowState, u64)>, ContractError> {
         // Verify escrow exists first - this returns EscrowNotFound if missing
-        load_escrow(&env, escrow_id)?;
+        peek_escrow(&env, escrow_id)?;
         // Load history without extending TTL for non-matching escrows
         Ok(load_state_history_no_ttl(&env, escrow_id))
     }
 
-    /// Retrieves all escrow IDs associated with a specific buyer.
+    /// Returns a single page of an escrow's state transition history as
+    /// `(state, ledger_timestamp)` pairs, oldest first (issue #1491).
     ///
-    /// Uses the paged `BuyerEscrowIndex` if it has entries; IDs are returned in
-    /// ascending order. Otherwise falls back to scanning at most the 1000 most
-    /// recent escrow IDs (`counter - 1` down to `counter - 1000`) to avoid
-    /// budget exhaustion. The fallback therefore **silently omits** a buyer's
-    /// escrows older than that window on contracts with more than 1000
-    /// escrows, and still returns ascending order. The scan avoids extending
-    /// TTL for non-matching escrows.
-    ///
-    /// Migration recipe: the index is populated on `fund_escrow`, so escrows
-    /// funded before the index existed are only reachable via the fallback.
-    /// To backfill, an upgrade/migration step should, for each buyer, collect
-    /// their escrow IDs (e.g. from off-chain event history) in ascending order
-    /// and call `storage::write_buyer_escrow_index(env, &buyer, &ids)`. Once
-    /// every buyer is backfilled the fallback is never taken for them.
-    pub fn get_escrows_by_buyer(env: Env, buyer: Address) -> Vec<u64> {
-        // Preferred path: the paged buyer index, populated on funding.
-        let indexed = storage::read_buyer_escrow_index(&env, &buyer);
-        if !indexed.is_empty() {
-            return indexed;
-        }
-        let mut result = Vec::new(&env);
-        let counter: u64 = env
-            .storage()
-            .instance()
-            .get(&DataKey::EscrowCounter)
-            .unwrap_or(1);
+    /// `start` is a zero-based offset into the visible history and `limit` is
+    /// clamped to `MAX_IDS_PER_QUERY` (50), which also bounds the stored
+    /// history (`MAX_STATE_HISTORY_ENTRIES`). An out-of-range `start` or zero
+    /// `limit` returns an empty `Vec`; a missing escrow returns
+    /// `EscrowNotFound`. Uses a pure storage read with no TTL side effects.
+    pub fn get_state_history_page(
+        env: Env,
+        escrow_id: u64,
+        start: u64,
+        limit: u64,
+    ) -> Result<Vec<(EscrowState, u64)>, ContractError> {
+        peek_escrow(&env, escrow_id)?;
+        Ok(peek_state_history_page(
+            &env,
+            escrow_id,
+            start,
+            limit.min(u64::from(crate::MAX_IDS_PER_QUERY)),
+        ))
+    }
 
-        let max_iterations = 1000;
-        // Scan the most recent max_iterations escrows. `zip` bounds the scan
-        // without a manual counter. The `has` check avoids extending TTL for
-        // non-matching escrows.
-        for (id, _) in (1..counter).rev().zip(0..max_iterations) {
-            // Check if escrow key exists without TTL extension
-            let key = DataKey::Escrow(id);
-            if env.storage().persistent().has(&key) {
-                // Only extend TTL if this escrow matches the buyer
-                if let Ok(escrow) = load_escrow(&env, id) {
-                    if escrow.buyer.as_ref() == Some(&buyer) {
-                        result.push_back(id);
-                    }
+    /// Retrieves all escrow IDs associated with a specific buyer, in ascending
+    /// (creation/funding) order.
+    ///
+    /// Reads only the deterministic paged `BuyerEscrow` index populated on
+    /// `fund_escrow`; there is **no fallback linear scan** over escrow IDs
+    /// (issue #1491). Pre-index escrows are migrated explicitly in bounded
+    /// batches via `backfill_buyer_index_range`.
+    pub fn get_escrows_by_buyer(env: Env, buyer: Address) -> Vec<u64> {
+        storage::read_buyer_escrow_index(&env, &buyer)
+    }
+
+    /// Admin migration helper: backfills the paged buyer index over a bounded
+    /// inclusive escrow-ID range `[start_id, end_id]` (issue #1491).
+    ///
+    /// Reads each escrow with a pure `peek_escrow` (no TTL extension for
+    /// non-matching escrows), appends IDs whose `buyer` matches to the buyer's
+    /// index without introducing duplicates, and returns the number of newly
+    /// indexed IDs. Rejects ranges wider than `MAX_IDS_PER_QUERY` (50) with
+    /// `InputTooLong` so a single migration call cannot hit Soroban read-byte
+    /// limits. Call repeatedly with consecutive ranges to migrate legacy
+    /// deployments that predate the buyer index.
+    pub fn backfill_buyer_index_range(
+        env: Env,
+        caller: Address,
+        buyer: Address,
+        start_id: u64,
+        end_id: u64,
+    ) -> Result<u32, ContractError> {
+        let admin = require_admin_caller(&env, &caller)?;
+        admin.require_auth();
+        if end_id < start_id {
+            return Err(ContractError::InvalidAmount);
+        }
+        if end_id - start_id + 1 > u64::from(crate::MAX_IDS_PER_QUERY) {
+            return Err(ContractError::InputTooLong);
+        }
+        let mut indexed = storage::read_buyer_escrow_index(&env, &buyer);
+        let mut added = 0u32;
+        let mut id = start_id;
+        loop {
+            if let Ok(escrow) = peek_escrow(&env, id) {
+                if escrow.buyer.as_ref() == Some(&buyer) && !indexed.contains(&id) {
+                    indexed.push_back(id);
+                    added += 1;
                 }
             }
-        }
-        // build in ascending order
-        let mut ascending = Vec::new(&env);
-        for i in (0..result.len()).rev() {
-            if let Some(id) = result.get(i) {
-                ascending.push_back(id);
+            if id == end_id {
+                break;
             }
+            id += 1;
         }
-        ascending
+        if added > 0 {
+            storage::write_buyer_escrow_index(&env, &buyer, &indexed);
+        }
+        Ok(added)
     }
 
     /// Batch view: return escrows for the supplied IDs in the same order.
     ///
-    /// - A missing ID yields `None` in its slot, so the result is positionally
-    ///   aligned with the (possibly truncated) input.
+    /// - A missing or expired ID yields `None` in its slot, so the result is
+    ///   positionally aligned with the input and never reverts the whole call.
     /// - Input is capped at `MAX_IDS_PER_QUERY` (50). IDs beyond the cap are
     ///   **truncated**, not rejected: only the first `MAX_IDS_PER_QUERY` are
-    ///   looked up and the result has at most that many slots.
+    ///   looked up and the result has at most that many slots. Use
+    ///   `get_escrows_by_ids_optional` to get an explicit error when the cap is
+    ///   exceeded.
+    /// - Pure read: uses `peek_escrow`, so simulation does not write TTL
+    ///   extensions for the found entries (issue #1492).
     pub fn get_escrows_by_ids(
         env: Env,
         ids: soroban_sdk::Vec<u64>,
@@ -230,7 +259,7 @@ impl Escrow {
                 result.push_back(None);
                 continue;
             };
-            match load_escrow(&env, id) {
+            match peek_escrow(&env, id) {
                 Ok(escrow) => result.push_back(Some(escrow)),
                 Err(_) => result.push_back(None),
             }
@@ -238,9 +267,39 @@ impl Escrow {
         result
     }
 
+    /// Tolerant batch lookup with an explicit size cap (issue #1492).
+    ///
+    /// Returns one `Option<EscrowData>` slot per requested ID, in order:
+    /// `Some(escrow)` for existing IDs and `None` for absent or TTL-expired
+    /// ones, so a single stale bookmarked ID never fails the whole dashboard
+    /// fetch. Reverts with [`ContractError::InputTooLong`] when more than
+    /// `MAX_IDS_PER_QUERY` (50) IDs are supplied. Uses pure storage peeks with
+    /// no TTL-extension side effects.
+    pub fn get_escrows_by_ids_optional(
+        env: Env,
+        ids: soroban_sdk::Vec<u64>,
+    ) -> Result<soroban_sdk::Vec<Option<EscrowData>>, ContractError> {
+        if ids.len() > crate::MAX_IDS_PER_QUERY {
+            return Err(ContractError::InputTooLong);
+        }
+        let mut result: soroban_sdk::Vec<Option<EscrowData>> = soroban_sdk::Vec::new(&env);
+        for i in 0..ids.len() {
+            let Some(id) = ids.get(i) else {
+                result.push_back(None);
+                continue;
+            };
+            result.push_back(peek_escrow(&env, id).ok());
+        }
+        Ok(result)
+    }
+
     /// Returns the current fee configuration.
-    pub fn get_fee_config(env: Env) -> FeeConfig {
-        read_fee_config(&env)
+    ///
+    /// Reverts with [`ContractError::NotInitialized`] (35) if called before
+    /// `initialize` rather than returning placeholder zeroes.
+    pub fn get_fee_config(env: Env) -> Result<FeeConfig, ContractError> {
+        storage::require_initialized(&env)?;
+        Ok(read_fee_config(&env))
     }
 
     /// Retrieves a page of escrow IDs associated with a specific vendor
@@ -285,8 +344,11 @@ impl Escrow {
     /// `total_appeals` counts every appeal cycle across the contract. An
     /// escrow disputed once and appealed twice contributes `1` to
     /// `total_disputed` and `2` to `total_appeals`.
-    pub fn get_stats(env: Env) -> ContractStats {
-        ContractStats {
+    /// Reverts with [`ContractError::NotInitialized`] (35) if called before
+    /// `initialize`.
+    pub fn get_stats(env: Env) -> Result<ContractStats, ContractError> {
+        storage::require_initialized(&env)?;
+        Ok(ContractStats {
             total_created: read_counter_total(&env, COUNTER_KIND_CREATED, &DataKey::TotalCreated),
             total_completed: read_counter_total(
                 &env,
@@ -305,12 +367,18 @@ impl Escrow {
             ),
             // Appeals have no pre-sharding history, so only the shards count.
             total_appeals: read_sharded_counter_total(&env, COUNTER_KIND_APPEALS),
-        }
+        })
     }
 
     /// Returns publicly-readable contract configuration: protocol fee,
     /// arbitration fee, pause state, and total escrow count. Callable by anyone.
-    pub fn get_public_config(env: Env) -> PublicContractConfig {
+    ///
+    /// Reverts with [`ContractError::NotInitialized`] (35) if called before
+    /// `initialize`. The instance TTL extension below is kept intentionally
+    /// (issue #828) as the primary anti-archival mechanism for initialized
+    /// deployments.
+    pub fn get_public_config(env: Env) -> Result<PublicContractConfig, ContractError> {
+        storage::require_initialized(&env)?;
         // Issue #828 (kept intentionally — see Issue re: rent cost on this
         // read-only view): extends instance TTL to prevent archival of the
         // contract instance (Admin, GlobalConfig, EscrowCounter, and every
@@ -347,12 +415,12 @@ impl Escrow {
             .unwrap_or(1);
         let escrow_count = current_counter.saturating_sub(1);
 
-        PublicContractConfig {
+        Ok(PublicContractConfig {
             fee_bps: fee_config.protocol_fee_bps,
             arbitration_fee_bps: fee_config.arbitration_fee_bps,
             paused,
             escrow_count,
-        }
+        })
     }
 
     /// Returns admin-only contract configuration: admin address, protocol
@@ -360,6 +428,7 @@ impl Escrow {
     /// the caller to authenticate as the current admin. Reverts with
     /// `NotInitialized` if the contract has not been initialized.
     pub fn get_contract_config(env: Env) -> Result<ContractConfig, ContractError> {
+        storage::require_initialized(&env)?;
         let admin = require_admin(&env)?;
         admin.require_auth();
 
