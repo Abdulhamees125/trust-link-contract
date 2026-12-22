@@ -220,20 +220,24 @@ pub(crate) fn transfer_basket_with_fees(
     amount: i128,
     fee_bps: u32,
     platform_fee_bps: u32,
+    fee_collector: Option<&Address>,
     treasury: Option<&Address>,
 ) -> Result<(i128, i128), ContractError> {
-    let fees = compute_fee_breakdown(
-        amount,
-        fee_bps,
-        if treasury.is_some() {
-            platform_fee_bps
-        } else {
-            0
-        },
-    )?;
-    let total_fee = fees
-        .protocol_fee
-        .checked_add(fees.platform_fee)
+    let protocol_fee = calculate_fee(amount, fee_bps)?;
+    if protocol_fee > 0 && fee_collector.is_none() {
+        crate::storage::require_fee_collector(env)?;
+    }
+    let platform_fee = match treasury {
+        Some(_) => calculate_fee(amount, platform_fee_bps)?,
+        None => 0,
+    };
+    let net_amount = amount
+        .checked_sub(protocol_fee)
+        .ok_or(ContractError::AmountCalculationOverflow)?
+        .checked_sub(platform_fee)
+        .ok_or(ContractError::AmountCalculationOverflow)?;
+    let total_fee = protocol_fee
+        .checked_add(platform_fee)
         .ok_or(ContractError::AmountCalculationOverflow)?;
 
     payout(env, token_addr, recipient, fees.net_amount);
@@ -318,20 +322,19 @@ pub(crate) fn transfer_basket_split_with_fees(
     split_bps: u32,
     fee_bps: u32,
     platform_fee_bps: u32,
+    fee_collector: Option<&Address>,
     treasury: Option<&Address>,
 ) -> Result<(i128, i128), ContractError> {
-    let fees = compute_fee_breakdown(
-        amount,
-        fee_bps,
-        if treasury.is_some() {
-            platform_fee_bps
-        } else {
-            0
-        },
-    )?;
-    let total_fee = fees
-        .protocol_fee
-        .checked_add(fees.platform_fee)
+    let protocol_fee = calculate_fee(amount, fee_bps)?;
+    if protocol_fee > 0 && fee_collector.is_none() {
+        crate::storage::require_fee_collector(env)?;
+    }
+    let platform_fee = match treasury {
+        Some(_) => calculate_fee(amount, platform_fee_bps)?,
+        None => 0,
+    };
+    let total_fee = protocol_fee
+        .checked_add(platform_fee)
         .ok_or(ContractError::AmountCalculationOverflow)?;
 
     let (payee_gross, buyer_gross) = split_net(amount, split_bps)?;

@@ -233,13 +233,15 @@ fn create_basket_escrow_core(
     grace_period: u64,
 ) -> Result<u64, ContractError> {
     let notes = notes.unwrap_or_else(|| String::from_str(env, ""));
+    let effective_fee_bps =
+        fee_bps.saturating_sub(storage::merchant_fee_discount_bps(env, &seller));
     validate_basket_creation_params(
         env,
         &seller,
         buyer.as_ref(),
         &resolvers,
         &entries,
-        fee_bps,
+        effective_fee_bps,
         resolver_fee_bps,
         shipping_window,
         &notes,
@@ -264,7 +266,7 @@ fn create_basket_escrow_core(
         resolvers,
         token: primary.token.clone(),
         amount: primary.amount,
-        fee_bps,
+        fee_bps: effective_fee_bps,
         resolver_fee_bps,
         platform_fee_bps: 0,
         arbitration_fee_bps: 0,
@@ -1547,10 +1549,35 @@ impl Escrow {
             return Err(ContractError::InvalidState);
         }
 
-        let co_signed_payees = escrow.payees.len();
-        let snapshot_fee_bps = escrow.fee_bps;
-        let (prev_state, first_payee_addr, transition_index) =
-            settle_escrow_to_payees(&env, &mut escrow, escrow_id, snapshot_fee_bps)?;
+        let fee_config = read_fee_config(&env);
+        let fee_collector = crate::storage::require_fee_collector(&env)?;
+
+        let prev_state = escrow.state.clone();
+        let mut updated = escrow;
+        updated.state = EscrowState::Completed;
+
+        let transition_index = save_escrow(&env, escrow_id, &updated, Some(&prev_state))
+            .ok_or(ContractError::InvalidStateTransition)?;
+        // A delivery proposal can only exist while the escrow is Shipped, so
+        // completing it here must drop the orphaned entry.
+        clear_delivery_proposal(&env, escrow_id);
+        record_escrow_completed(&env, escrow_id)?;
+
+        transfer_with_protocol_fee(
+            &env,
+            &updated.token,
+            &first_payee,
+            &fee_collector,
+            updated.amount,
+            fee_config.protocol_fee_bps,
+        )?;
+        distribute_basket_tokens(
+            &env,
+            escrow_id,
+            &updated.payees,
+            fee_config.protocol_fee_bps,
+        )?;
+        let co_signed_payees = updated.payees.len();
         emit_escrow_completed(
             &env,
             escrow_id,
