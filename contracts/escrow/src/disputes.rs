@@ -530,6 +530,9 @@ impl Escrow {
         )?;
         let platform_fee = allocation.platform_fee;
         let protocol_fee = allocation.protocol_fee;
+        let total_fees = platform_fee
+            .checked_add(protocol_fee)
+            .ok_or(ContractError::FeeCalculationOverflow)?;
         let payout_amount = escrow
             .amount
             .checked_sub(platform_fee)
