@@ -4,7 +4,7 @@ use soroban_sdk::{contracttype, symbol_short, Address, Bytes, BytesN, Env, Strin
 
 use crate::ResolutionType;
 
-/// Schema version stamped into every event payload.
+/// Authoritative schema version stamped into every event payload.
 ///
 /// Increment this constant whenever a field is added, removed, or renamed in
 /// any event struct.  Consumers can use it to guard against decoding stale
