@@ -480,6 +480,10 @@ pub enum DataKey {
     /// Serialization: u32 (~4 bytes XDR)
     /// TTL: Extended when merchant tier is set or queried
     MerchantFeeTier(Address),
+    /// Admin address awaiting acceptance via `accept_admin`. Set by
+    /// `set_pending_admin`, which leaves `DataKey::Admin` unchanged until the
+    /// proposed address proves key ownership by accepting.
+    PendingAdmin,
 
     /// Evidence log for a single dispute appeal round:
     /// `EvidenceLogRound(escrow_id, round)` stores the `Vec<EvidenceEntry>`
